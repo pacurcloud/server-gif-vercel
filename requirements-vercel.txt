@@ -1,0 +1,3 @@
+# Dependencias ligeras para despliegue en Vercel (panel web / proxy o modo demo).
+# Renombra o copia este archivo a requirements.txt si despliegas solo el frontend en Vercel.
+segno>=1.6

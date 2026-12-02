@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>claud-gif — Panel de Control</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+      --ok: #22c55e; --warn: #eab308; --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--card); }
+    .badge { padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: 13px; background: #475569; color: #fff; }
+    .badge.connected { background: var(--ok); color: #052e16; }
+    .badge.waiting_qr, .badge.waiting_pairing_code { background: var(--accent); color: #082f49; }
+    .badge.starting { background: var(--warn); color: #422006; }
+    .badge.error { background: var(--err); }
+    .spacer { flex: 1; }
+    button { background: var(--accent); color: #082f49; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; color: var(--text); }
+    button.danger { background: var(--err); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    nav { display: flex; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
+    nav button.active { background: var(--accent); color: #082f49; }
+    main { padding: 20px; max-width: 1120px; margin: 0 auto; }
+    .grid { display: grid; grid-template-columns: 360px 1fr; gap: 16px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .hidden { display: none !important; }
+    .mode-switch { display: flex; gap: 8px; margin-bottom: 12px; }
+    .mode-switch button { flex: 1; }
+    input[type="text"], input[type="number"] {
+      width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); margin-top: 4px;
+    }
+    .qr-box { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 260px; background: #0b1220; border: 1px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center; }
+    .qr-box img { max-width: 230px; background: #fff; padding: 8px; border-radius: 8px; }
+    .pairing-code { font-size: 32px; letter-spacing: 4px; font-weight: 800; color: var(--accent); padding: 16px 20px; border: 2px solid var(--accent); border-radius: 10px; background: #082f49; }
+    pre.logs { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 12px; height: 380px; overflow: auto; font-size: 12px; line-height: 1.45; margin: 0; white-space: pre-wrap; }
+    .files-grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
+    @media (max-width: 860px) { .files-grid { grid-template-columns: 1fr; } }
+    .file-list { max-height: 440px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+    .file-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 8px; background: #0f172a; border: 1px solid var(--border); cursor: pointer; font-size: 13px; }
+    .file-item.active { border-color: var(--accent); }
+    .preview-box { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 320px; background: #020617; border-radius: 8px; padding: 12px; gap: 10px; }
+    .preview-box img, .preview-box video { max-width: 100%; max-height: 320px; border-radius: 6px; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+    .muted { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>claud-gif</strong>
+    <span id="statusBadge" class="badge">Desconectado</span>
+    <span id="demoTag" class="badge hidden" style="background:#eab308;color:#422006;">DEMO</span>
+    <span id="serverlessTag" class="badge hidden" style="background:#38bdf8;color:#082f49;">VERCEL</span>
+    <div class="spacer"></div>
+    <button id="startBtn" onclick="startBot()">Iniciar</button>
+    <button id="stopBtn" class="secondary" onclick="stopBot()" disabled>Detener</button>
+    <button id="logoutBtn" class="danger" onclick="logoutBot()">Cerrar sesión</button>
+  </header>
+
+  <nav>
+    <button class="active" data-tab="conn" onclick="showTab('conn', this)">Conexión y Logs</button>
+    <button class="secondary" data-tab="files" onclick="showTab('files', this); loadFiles()">Archivos</button>
+    <button class="secondary" data-tab="settings" onclick="showTab('settings', this); loadSettings()">Ajustes</button>
+  </nav>
+
+  <main>
+    <section id="tab-conn" class="grid">
+      <div class="card">
+        <h3 style="margin-top:0">Vincular WhatsApp</h3>
+        <div class="mode-switch">
+          <button id="modeQrBtn" onclick="setLinkMode('qr')">Código QR</button>
+          <button id="modeCodeBtn" class="secondary" onclick="setLinkMode('code')">Código por número</button>
+        </div>
+        <div id="phoneRow" class="hidden" style="margin-bottom:12px">
+          <label class="muted">Número con código de país (sin + ni espacios):</label>
+          <input id="phoneInput" type="text" placeholder="Ej: 50212345678">
+        </div>
+        <div id="linkBox" class="qr-box">
+          <span class="muted">Elige QR o Código y pulsa Iniciar.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0">Registro en tiempo real</h3>
+          <div class="spacer"></div>
+          <button class="secondary" onclick="document.getElementById('logs').textContent=''">Limpiar</button>
+        </div>
+        <pre id="logs" class="logs"></pre>
+      </div>
+    </section>
+
+    <section id="tab-files" class="files-grid hidden">
+      <div class="card">
+        <div style="display:flex;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0">Archivos generados</h3>
+          <div class="spacer"></div>
+          <button class="secondary" onclick="loadFiles()">Actualizar</button>
+        </div>
+        <div id="fileList" class="file-list"></div>
+      </div>
+      <div class="card">
+        <div id="previewBox" class="preview-box">
+          <span class="muted">Selecciona un archivo para previsualizarlo.</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-settings" class="card hidden">
+      <h3 style="margin-top:0">Ajustes del bot</h3>
+      <div class="form-grid">
+        <label class="check"><input type="checkbox" id="s_allow_others"> Permitir a otros contactos (#publico)</label>
+        <label class="check"><input type="checkbox" id="s_groups_enabled"> Responder en grupos (#grupos)</label>
+        <label class="check"><input type="checkbox" id="s_private_enabled"> Responder en privado (#privado)</label>
+        <label class="check"><input type="checkbox" id="s_rate_limit_full"> Límites de uso (#limite)</label>
+        <label class="check"><input type="checkbox" id="s_long_for_all"> Duración larga para todos</label>
+        <label class="check"><input type="checkbox" id="s_sound_sticker_native"> #s+a nativo (experimental)</label>
+        <label class="check"><input type="checkbox" id="s_mga_voice"> #m-ga audio como nota de voz</label>
+        <label class="check"><input type="checkbox" id="s_mga_gif"> #m-ga guardar .gif real</label>
+      </div>
+      <div class="form-grid" style="margin-top:14px">
+        <label class="muted">Nombre del paquete:<input type="text" id="s_pack_name"></label>
+        <label class="muted">Duración máx. dueño (s):<input type="number" id="s_owner_sec" min="5" max="30"></label>
+        <label class="muted">#m-ga máx. segundos:<input type="number" id="s_mga_sec" min="2" max="120"></label>
+        <label class="muted">#m-ga ancho (px):<input type="number" id="s_mga_w" min="120" max="1280"></label>
+        <label class="muted">Dueños extra (comas):<input type="text" id="s_owners"></label>
+        <label class="muted">Retención salida (días):<input type="number" id="s_ret" min="0" max="3650"></label>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:10px;align-items:center;">
+        <button onclick="saveSettings()">Guardar ajustes</button>
+        <span id="settingsMsg" class="muted"></span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let linkMode = 'qr';
+    let selectedFile = null;
+
+    function setLinkMode(mode) {
+      linkMode = mode;
+      document.getElementById('modeQrBtn').className = mode === 'qr' ? '' : 'secondary';
+      document.getElementById('modeCodeBtn').className = mode === 'code' ? '' : 'secondary';
+      document.getElementById('phoneRow').classList.toggle('hidden', mode !== 'code');
+    }
+
+    function showTab(name, btn) {
+      for (const s of ['conn', 'files', 'settings']) {
+        document.getElementById('tab-' + s).classList.toggle('hidden', s !== name);
+      }
+      for (const b of document.querySelectorAll('nav button')) {
+        b.className = b === btn ? 'active' : 'secondary';
+      }
+    }
+
+    function renderState(st) {
+      const badge = document.getElementById('statusBadge');
+      badge.textContent = st.status_label || st.status;
+      badge.className = 'badge ' + (st.status || '');
+      document.getElementById('demoTag').classList.toggle('hidden', !st.demo);
+      document.getElementById('serverlessTag').classList.toggle('hidden', !st.serverless);
+      document.getElementById('startBtn').disabled = st.running;
+      document.getElementById('stopBtn').disabled = !st.running;
+
+      const box = document.getElementById('linkBox');
+      if (st.status === 'connected') {
+        box.innerHTML = '<strong style="color:var(--ok)">Conectado a WhatsApp</strong>';
+      } else if (st.status === 'waiting_pairing_code' && st.pairing_code) {
+        box.innerHTML = '<div class="muted" style="margin-bottom:10px">Ingresa este código en WhatsApp → Dispositivos vinculados → Vincular con número:</div>'
+          + '<div class="pairing-code">' + escapeHtml(st.pairing_code) + '</div>';
+      } else if (st.status === 'waiting_qr' && (st.qr_svg || st.qr_text)) {
+        if (st.qr_svg) {
+          box.innerHTML = '<img src="' + st.qr_svg + '" alt="QR"><div class="muted" style="margin-top:8px">Escanea en WhatsApp → Dispositivos vinculados</div>';
+        } else {
+          box.innerHTML = '<pre style="font-size:11px;word-break:break-all">' + escapeHtml(st.qr_text) + '</pre>';
+        }
+      } else if (st.status === 'starting') {
+        box.innerHTML = '<span class="muted">Iniciando conexión…</span>';
+      } else {
+        box.innerHTML = '<span class="muted">Elige QR o Código y pulsa Iniciar.</span>';
+      }
+
+      if (Array.isArray(st.logs)) {
+        const pre = document.getElementById('logs');
+        pre.textContent = st.logs.join('\n');
+        pre.scrollTop = pre.scrollHeight;
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function startBot() {
+      const phone = document.getElementById('phoneInput').value.trim();
+      try {
+        await api('/api/start', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({mode: linkMode, phone}),
+        });
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    async function stopBot() { await api('/api/stop', {method: 'POST'}); }
+    async function logoutBot() {
+      if (confirm('¿Desvincular WhatsApp y borrar sesión y temporales locales?')) {
+        await api('/api/logout', {method: 'POST'});
+      }
+    }
+
+    async function loadFiles() {
+      const data = await api('/api/files');
+      const list = document.getElementById('fileList');
+      list.innerHTML = '';
+      if (!data.files.length) {
+        list.innerHTML = '<span class="muted">No hay archivos generados todavía.</span>';
+        return;
+      }
+      for (const f of data.files) {
+        const div = document.createElement('div');
+        div.className = 'file-item' + (selectedFile === f.rel ? ' active' : '');
+        div.innerHTML = '<span>' + escapeHtml(f.rel) + '</span><span class="muted">' + f.size_label + '</span>';
+        div.onclick = () => selectFile(f);
+        list.appendChild(div);
+      }
+    }
+
+    function selectFile(f) {
+      selectedFile = f.rel;
+      loadFiles();
+      const box = document.getElementById('previewBox');
+      const url = '/api/files/raw?path=' + encodeURIComponent(f.rel);
+      const ext = f.ext.toLowerCase();
+      let media = '<span class="muted">Archivo ' + escapeHtml(ext) + '</span>';
+      if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].includes(ext)) {
+        media = '<img src="' + url + '" alt="preview">';
+      } else if (ext === '.mp4') {
+        media = '<video src="' + url + '" controls autoplay loop muted></video>';
+      } else if (ext === '.ogg') {
+        media = '<audio src="' + url + '" controls></audio>';
+      }
+      box.innerHTML = media
+        + '<div style="display:flex;gap:10px">'
+        + '<a href="' + url + '" download="' + escapeHtml(f.name) + '"><button class="secondary">Descargar</button></a>'
+        + '<button class="danger" onclick="deleteFile(' + JSON.stringify(f.rel) + ')">Eliminar</button>'
+        + '</div>';
+    }
+
+    async function deleteFile(rel) {
+      if (!confirm('¿Eliminar ' + rel + '?')) return;
+      await api('/api/files/raw?path=' + encodeURIComponent(rel), {method: 'DELETE'});
+      selectedFile = null;
+      document.getElementById('previewBox').innerHTML = '<span class="muted">Archivo eliminado.</span>';
+      loadFiles();
+    }
+
+    async function loadSettings() {
+      const s = await api('/api/settings');
+      document.getElementById('s_allow_others').checked = !!s.allow_others;
+      document.getElementById('s_groups_enabled').checked = !!s.groups_enabled;
+      document.getElementById('s_private_enabled').checked = !!s.private_enabled;
+      document.getElementById('s_rate_limit_full').checked = !!s.rate_limit_full;
+      document.getElementById('s_long_for_all').checked = !!s.long_for_all;
+      document.getElementById('s_sound_sticker_native').checked = !!s.sound_sticker_native;
+      document.getElementById('s_mga_voice').checked = !!s.mga_audio_voice_note;
+      document.getElementById('s_mga_gif').checked = !!s.mga_make_gif_file;
+      document.getElementById('s_pack_name').value = s.pack_name || '';
+      document.getElementById('s_owner_sec').value = s.owner_sticker_seconds;
+      document.getElementById('s_mga_sec').value = s.mga_max_seconds;
+      document.getElementById('s_mga_w').value = s.mga_gif_width;
+      document.getElementById('s_owners').value = (s.owners || []).join(', ');
+      document.getElementById('s_ret').value = s.output_retention_days;
+    }
+
+    async function saveSettings() {
+      const owners = document.getElementById('s_owners').value.split(',').map(x => x.trim()).filter(Boolean);
+      await api('/api/settings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          allow_others: document.getElementById('s_allow_others').checked,
+          groups_enabled: document.getElementById('s_groups_enabled').checked,
+          private_enabled: document.getElementById('s_private_enabled').checked,
+          rate_limit_full: document.getElementById('s_rate_limit_full').checked,
+          long_for_all: document.getElementById('s_long_for_all').checked,
+          sound_sticker_native: document.getElementById('s_sound_sticker_native').checked,
+          mga_audio_voice_note: document.getElementById('s_mga_voice').checked,
+          mga_make_gif_file: document.getElementById('s_mga_gif').checked,
+          pack_name: document.getElementById('s_pack_name').value.trim(),
+          owner_sticker_seconds: Number(document.getElementById('s_owner_sec').value),
+          mga_max_seconds: Number(document.getElementById('s_mga_sec').value),
+          mga_gif_width: Number(document.getElementById('s_mga_w').value),
+          owners,
+          output_retention_days: Number(document.getElementById('s_ret').value),
+        }),
+      });
+      document.getElementById('settingsMsg').textContent = 'Ajustes guardados.';
+    }
+
+    async function init() {
+      const st = await api('/api/state');
+      renderState(st);
+      if (st.serverless) {
+        setInterval(async () => {
+          try {
+            renderState(await api('/api/state'));
+            if (!document.getElementById('tab-files').classList.contains('hidden')) loadFiles();
+          } catch {}
+        }, 2500);
+        return;
+      }
+      const es = new EventSource('/api/events');
+      es.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'state') renderState(msg.data);
+        if (msg.type === 'log') {
+          const pre = document.getElementById('logs');
+          pre.textContent += (pre.textContent ? '\n' : '') + msg.line;
+          pre.scrollTop = pre.scrollHeight;
+        }
+        if (msg.type === 'file' && !document.getElementById('tab-files').classList.contains('hidden')) {
+          loadFiles();
+        }
+      };
+    }
+    init();
+  </script>
+</body>
+</html>
