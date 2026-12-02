@@ -21,18 +21,20 @@ from ..config import Paths
 from ..media.ffmpeg import Tools
 from .server import WebState, _make_handler
 
-_COOKIE_NAME = "claud_gif_token"
+_COOKIE_NAME = "claud_gif_session"
 _DEMO_STATE: WebState | None = None
 
 
 def _get_demo_state(token: str) -> WebState:
     global _DEMO_STATE
-    if _DEMO_STATE is None or _DEMO_STATE.token != token:
+    if _DEMO_STATE is None or not _DEMO_STATE.sessions.is_valid(token):
         base = Path(tempfile.gettempdir()) / "claud-gif-vercel"
         paths = Paths(base)
         service = BotService(paths=paths, backend_factory=lambda hub, _p: FakeBackend(hub, connect_delay=0.0))
         service.locate_tools = lambda: Tools("ffmpeg", "ffprobe")  # type: ignore[method-assign]
-        _DEMO_STATE = WebState(service, demo=True, token=token)
+        _DEMO_STATE = WebState(service, demo=True, tab_control=False)
+        with _DEMO_STATE.sessions._lock:
+            _DEMO_STATE.sessions._tokens.add(token)
     return _DEMO_STATE
 
 

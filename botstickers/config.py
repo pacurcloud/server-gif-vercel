@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,8 @@ def app_home() -> Path:
     env = os.environ.get("CLAUD_GIF_HOME") or os.environ.get("BOTSTICKERS_HOME")
     if env:
         return Path(env).expanduser()
+    if os.environ.get("CLAUD_GIF_SERVERLESS") == "1":
+        return Path(tempfile.gettempdir()) / APP_NAME
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     elif sys.platform == "darwin":
@@ -55,7 +58,9 @@ class Paths:
         self.session_dir = self.home / "session"
         self.temp_dir = self.home / "temp"
         self.logs_dir = self.home / "logs"
+        self.certs_dir = self.home / "certs"
         self.settings_file = self.home / "settings.json"
+        self.auth_file = self.home / "auth.json"
         self.default_output = self.home / "output"
 
     @property

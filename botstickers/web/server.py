@@ -1,16 +1,16 @@
-"""Servidor web local seguro para claud-gif (Codespaces / localhost)."""
+"""Servidor web local seguro sobre HTTPS para claud-gif (autenticación local + control por pestaña)."""
 
 from __future__ import annotations
 
 import dataclasses
-import hmac
 import json
 import logging
 import mimetypes
 import os
 import queue
-import secrets
+import ssl
 import threading
+import time
 from collections import deque
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -23,25 +23,14 @@ from ..bot.service import BotService
 from ..config import clean_number, valid_phone
 from ..errors import BotError
 from ..events import Status
+from .auth import LocalAuthStore, SessionManager
+from .certs import ensure_local_certs
 
 log = logging.getLogger("botstickers.web")
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-_COOKIE_NAME = "claud_gif_token"
-
-_LOGIN_HTML = """<!DOCTYPE html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>claud-gif — Acceso</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-form{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px;width:340px}
-input{width:100%;padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;margin:12px 0;box-sizing:border-box}
-button{width:100%;padding:10px;border:none;border-radius:8px;background:#38bdf8;color:#082f49;font-weight:700;cursor:pointer}</style></head>
-<body><form method="get" action="/">
-<h2 style="margin-top:0">claud-gif</h2>
-<p style="color:#94a3b8;font-size:14px">Ingresa el token de acceso mostrado en la consola:</p>
-<input type="password" name="token" placeholder="Token de acceso" required autofocus>
-<button type="submit">Entrar</button>
-</form></body></html>"""
+_COOKIE_NAME = "claud_gif_session"
+HEARTBEAT_TIMEOUT_S = 6.0
 
 
 def _qr_svg_data_uri(data: str) -> str:
@@ -78,25 +67,41 @@ class _WebLogHandler(logging.Handler):
 
 
 class WebState:
-    """Estado compartido thread-safe entre BotService/EventHub y los clientes SSE."""
+    """Estado compartido thread-safe entre BotService/EventHub y la interfaz web."""
 
-    def __init__(self, service: BotService, *, demo: bool = False, token: str = "", serverless: bool | None = None):
+    def __init__(
+        self,
+        service: BotService,
+        *,
+        demo: bool = False,
+        serverless: bool | None = None,
+        heartbeat_timeout: float = HEARTBEAT_TIMEOUT_S,
+        tab_control: bool = True,
+    ):
         self.service = service
         self.demo = demo
-        self.token = token or secrets.token_urlsafe(24)
         self.serverless = (os.environ.get("CLAUD_GIF_SERVERLESS") == "1") if serverless is None else serverless
+        self.auth = LocalAuthStore(service.paths.auth_file)
+        self.sessions = SessionManager()
+        self.heartbeat_timeout = heartbeat_timeout
+        self.tab_control = tab_control
+
         self._lock = threading.Lock()
         self._status = Status.DISCONNECTED
         self._qr_text = ""
         self._qr_svg = ""
         self._pairing_code = ""
         self._logs: deque[str] = deque(maxlen=300)
+        self._activities: deque[dict[str, Any]] = deque(maxlen=30)
+        self._queue_info: dict[str, int] = {"active": 0, "waiting": 0}
         self._clients: list[queue.Queue[dict[str, Any]]] = []
+        self._last_heartbeat = time.monotonic()
 
         service.hub.subscribe("status", self._on_status)
         service.hub.subscribe("qr", self._on_qr)
         service.hub.subscribe("pairing_code", self._on_pairing_code)
         service.hub.subscribe("file", self._on_file)
+        service.hub.subscribe("activity", self._on_activity)
 
     def snapshot(self, *, include_logs: bool = True) -> dict[str, Any]:
         with self._lock:
@@ -106,13 +111,46 @@ class WebState:
                 "demo": self.demo,
                 "serverless": self.serverless,
                 "running": self.service.running,
+                "paused": self.service.paused,
                 "qr_text": self._qr_text,
                 "qr_svg": self._qr_svg,
                 "pairing_code": self._pairing_code,
+                "queue": dict(self._queue_info),
+                "activities": list(self._activities),
             }
             if include_logs:
                 data["logs"] = list(self._logs)
             return data
+
+    def record_heartbeat(self, active: bool) -> None:
+        if not self.tab_control:
+            return
+        changed = False
+        with self._lock:
+            if active:
+                self._last_heartbeat = time.monotonic()
+                if self.service.paused:
+                    self.service.set_paused(False)
+                    changed = True
+            else:
+                if not self.service.paused:
+                    self.service.set_paused(True)
+                    changed = True
+        if changed:
+            log.info("Bot %s por estado de la pestaña.", "reanudado" if active else "pausado")
+            self._broadcast({"type": "state", "data": self.snapshot(include_logs=False)})
+
+    def check_heartbeat_timeout(self) -> None:
+        if not self.tab_control:
+            return
+        changed = False
+        with self._lock:
+            if not self.service.paused and (time.monotonic() - self._last_heartbeat > self.heartbeat_timeout):
+                self.service.set_paused(True)
+                changed = True
+        if changed:
+            log.info("Bot pausado automáticamente (pestaña inactiva o cerrada).")
+            self._broadcast({"type": "state", "data": self.snapshot(include_logs=False)})
 
     def subscribe_sse(self) -> queue.Queue[dict[str, Any]]:
         q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=100)
@@ -166,49 +204,72 @@ class WebState:
     def _on_file(self, path: object) -> None:
         self._broadcast({"type": "file", "path": str(path)})
 
+    def _on_activity(self, info: Any) -> None:
+        if not isinstance(info, dict):
+            return
+        entry = {
+            "time": time.strftime("%H:%M:%S"),
+            "command": info.get("command", ""),
+            "where": info.get("where", ""),
+            "sender": info.get("sender", "?"),
+            "state": info.get("state", ""),
+        }
+        with self._lock:
+            self._activities.appendleft(entry)
+            self._queue_info = {
+                "active": int(info.get("active", 0)),
+                "waiting": int(info.get("waiting", 0)),
+            }
+        self._broadcast({"type": "state", "data": self.snapshot(include_logs=False)})
+
 
 def _make_handler(state: WebState):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # No imprimir peticiones HTTP con query/cookies en stdout.
             pass
 
-        def _is_authorized(self) -> bool:
-            token = state.token
+        def _session_token(self) -> str:
             auth = self.headers.get("Authorization", "")
-            if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), token):
-                return True
+            if auth.startswith("Bearer "):
+                return auth[7:].strip()
             hdr = self.headers.get("X-Auth-Token", "")
-            if hdr and hmac.compare_digest(hdr.strip(), token):
-                return True
+            if hdr:
+                return hdr.strip()
             raw_cookie = self.headers.get("Cookie", "")
             if raw_cookie:
                 cookie = SimpleCookie()
                 cookie.load(raw_cookie)
                 morsel = cookie.get(_COOKIE_NAME)
-                if morsel and hmac.compare_digest(morsel.value, token):
-                    return True
-            return False
+                if morsel:
+                    return morsel.value
+            return ""
 
-        def _send_json(self, code: int, payload: Any) -> None:
+        def _is_authorized(self) -> bool:
+            return state.sessions.is_valid(self._session_token())
+
+        def _cookie_header(self, token: str, *, max_age: int | None = None) -> str:
+            age = f"; Max-Age={max_age}" if max_age is not None else ""
+            return f"{_COOKIE_NAME}={token}; HttpOnly; Secure; SameSite=Strict; Path=/{age}"
+
+        def _send_json(self, code: int, payload: Any, extra_headers: dict[str, str] | None = None) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_html(self, code: int, html: str, extra_headers: dict[str, str] | None = None) -> None:
+        def _send_html(self, code: int, html: str) -> None:
             body = html.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            for k, v in (extra_headers or {}).items():
-                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -232,29 +293,20 @@ def _make_handler(state: WebState):
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
 
-            # Si viene ?token=... en '/', validar, guardar cookie HttpOnly y redirigir a '/'
-            if parsed.path == "/" and "token" in qs:
-                provided = qs["token"][0]
-                if hmac.compare_digest(provided, state.token):
-                    self.send_response(HTTPStatus.FOUND)
-                    self.send_header("Location", "/")
-                    self.send_header("Set-Cookie", f"{_COOKIE_NAME}={state.token}; HttpOnly; SameSite=Lax; Path=/")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                self._send_html(HTTPStatus.UNAUTHORIZED, _LOGIN_HTML)
-                return
-
-            if not self._is_authorized():
-                if parsed.path.startswith("/api/"):
-                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "No autorizado"})
-                else:
-                    self._send_html(HTTPStatus.UNAUTHORIZED, _LOGIN_HTML)
-                return
-
             if parsed.path == "/":
                 html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
                 self._send_html(HTTPStatus.OK, html)
+                return
+
+            if parsed.path == "/api/auth/status":
+                self._send_json(HTTPStatus.OK, {
+                    "configured": state.auth.is_configured(),
+                    "authenticated": self._is_authorized(),
+                })
+                return
+
+            if not self._is_authorized():
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "No autorizado"})
                 return
 
             if parsed.path == "/api/state":
@@ -323,10 +375,63 @@ def _make_handler(state: WebState):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada"})
 
         def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+
+            if parsed.path == "/api/auth/setup":
+                body = self._read_json_body()
+                try:
+                    state.auth.setup_password(str(body.get("password") or ""))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                session = state.sessions.create()
+                state.record_heartbeat(True)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True},
+                    extra_headers={"Set-Cookie": self._cookie_header(session)},
+                )
+                return
+
+            if parsed.path == "/api/auth/login":
+                if not state.auth.is_configured():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Primero crea una contraseña maestra."})
+                    return
+                body = self._read_json_body()
+                if not state.auth.verify_password(str(body.get("password") or "")):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Contraseña incorrecta."})
+                    return
+                session = state.sessions.create()
+                state.record_heartbeat(True)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True},
+                    extra_headers={"Set-Cookie": self._cookie_header(session)},
+                )
+                return
+
+            if parsed.path == "/api/auth/logout":
+                state.sessions.revoke(self._session_token())
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True},
+                    extra_headers={"Set-Cookie": self._cookie_header("", max_age=0)},
+                )
+                return
+
             if not self._is_authorized():
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "No autorizado"})
                 return
-            parsed = urlparse(self.path)
+
+            if parsed.path == "/api/heartbeat":
+                try:
+                    body = self._read_json_body()
+                except Exception:
+                    body = {}
+                active = bool(body.get("active", True))
+                state.record_heartbeat(active)
+                self._send_json(HTTPStatus.OK, {"ok": True, "paused": state.service.paused})
+                return
 
             if parsed.path == "/api/start":
                 body = self._read_json_body()
@@ -338,6 +443,7 @@ def _make_handler(state: WebState):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Ingresa un número válido con código de país (8 a 15 dígitos)."})
                         return
                 try:
+                    state.record_heartbeat(True)
                     state.service.start(pairing_number=phone)
                 except BotError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.user_message})
@@ -391,24 +497,49 @@ def _make_handler(state: WebState):
 
 
 class WebPanelServer:
-    """Contenedor del servidor HTTP + handler de logs para el panel web."""
+    """Contenedor del servidor HTTPS local + watchdog de pestaña activa."""
 
-    def __init__(self, service: BotService, *, host: str = "127.0.0.1", port: int = 8080, demo: bool = False, token: str = ""):
-        self.state = WebState(service, demo=demo, token=token)
+    def __init__(
+        self,
+        service: BotService,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 8443,
+        demo: bool = False,
+        use_https: bool = True,
+        heartbeat_timeout: float = HEARTBEAT_TIMEOUT_S,
+    ):
+        self.state = WebState(service, demo=demo, heartbeat_timeout=heartbeat_timeout)
         self.httpd = ThreadingHTTPServer((host, port), _make_handler(self.state))
         self.httpd.daemon_threads = True
+        self.use_https = use_https
+        if use_https:
+            cert_path, key_path = ensure_local_certs(service.paths.certs_dir)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
+
         self.host = host
         self.port = self.httpd.server_address[1]
+        self._stop_watchdog = threading.Event()
+        self._watchdog = threading.Thread(target=self._run_watchdog, name="tab-watchdog", daemon=True)
+        self._watchdog.start()
+
         self._log_handler = _WebLogHandler(self.state)
         self._logger = logging.getLogger("botstickers")
         if self._logger.level == logging.NOTSET:
             self._logger.setLevel(logging.INFO)
         self._logger.addHandler(self._log_handler)
 
+    def _run_watchdog(self) -> None:
+        while not self._stop_watchdog.wait(1.0):
+            self.state.check_heartbeat_timeout()
+
     def serve_forever(self) -> None:
         self.httpd.serve_forever()
 
     def close(self) -> None:
+        self._stop_watchdog.set()
         self._logger.removeHandler(self._log_handler)
         self.httpd.shutdown()
         self.httpd.server_close()
@@ -416,12 +547,19 @@ class WebPanelServer:
             self.state.service.stop()
 
 
-def run_web(service: BotService, *, host: str = "127.0.0.1", port: int = 8080, demo: bool = False, token: str = "") -> int:
-    server = WebPanelServer(service, host=host, port=port, demo=demo, token=token)
-    url = f"http://{host}:{server.port}/?token={server.state.token}"
-    print(f"\nPanel web de claud-gif listo en: http://{host}:{server.port}/")
-    print(f"Token de acceso: {server.state.token}")
-    print(f"Acceso directo (local / puerto reenviado): {url}\n")
+def run_web(
+    service: BotService,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8443,
+    demo: bool = False,
+    use_https: bool = True,
+) -> int:
+    server = WebPanelServer(service, host=host, port=port, demo=demo, use_https=use_https)
+    scheme = "https" if use_https else "http"
+    print(f"\nPanel web seguro de claud-gif en: {scheme}://{host}:{server.port}/")
+    if use_https:
+        print("Nota: al ser un certificado local autofirmado, acepta el aviso del navegador la primera vez.\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

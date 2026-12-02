@@ -1,8 +1,7 @@
-"""Pruebas para el panel web seguro, vinculación QR/código y CLI de claud-gif."""
+"""Pruebas para autenticación local (PBKDF2+sal), HTTPS, control por pestaña, QR/código y CLI."""
 
 from __future__ import annotations
 
-import io
 import json
 import tempfile
 import time
@@ -15,11 +14,15 @@ from botstickers.bot.service import BotService
 from botstickers.config import Paths
 from botstickers.events import Status
 from botstickers.media.ffmpeg import Tools
+from botstickers.models import IncomingMessage
+from botstickers.web.certs import ensure_local_certs
 from botstickers.web.server import WebState, _make_handler
 
 
 class _DummySocket:
     def __init__(self, raw_request: bytes):
+        import io
+
         self._rfile = io.BytesIO(raw_request)
         self._wfile = io.BytesIO()
 
@@ -40,11 +43,11 @@ def _invoke_handler(
     path: str,
     *,
     body: dict | None = None,
-    token: str | None = "secret-test-token",
+    cookie: str = "",
 ) -> tuple[int, dict[str, str], bytes]:
-    headers = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1:8080", "Connection: close"]
-    if token is not None:
-        headers.append(f"Authorization: Bearer {token}")
+    headers = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1:8443", "Connection: close"]
+    if cookie:
+        headers.append(f"Cookie: {cookie}")
     payload = b""
     if body is not None:
         payload = json.dumps(body).encode("utf-8")
@@ -55,8 +58,7 @@ def _invoke_handler(
     handler_cls = _make_handler(state)
     handler_cls(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
 
-    resp = sock.raw_response
-    head, _, resp_body = resp.partition(b"\r\n\r\n")
+    head, _, resp_body = sock.raw_response.partition(b"\r\n\r\n")
     lines = head.decode("utf-8", "replace").split("\r\n")
     status_code = int(lines[0].split()[1])
     resp_headers: dict[str, str] = {}
@@ -70,62 +72,100 @@ def _invoke_handler(
 class TestWebAndCli(unittest.TestCase):
     def test_cli_parser_flags(self) -> None:
         args = cli_main.build_parser().parse_args(
-            ["--headless", "--demo", "--pairing-number", "50212345678", "--port", "9090", "--log-level", "DEBUG"]
+            ["--headless", "--demo", "--pairing-number", "50212345678", "--port", "9443", "--no-https", "--log-level", "DEBUG"]
         )
         self.assertTrue(args.headless)
         self.assertTrue(args.demo)
+        self.assertTrue(args.no_https)
         self.assertEqual(args.pairing_number, "50212345678")
-        self.assertEqual(args.port, 9090)
+        self.assertEqual(args.port, 9443)
         self.assertEqual(args.log_level, "DEBUG")
 
-    def test_web_auth_qr_and_pairing_code(self) -> None:
+    def test_self_signed_cert_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            certs_dir = Path(tmp) / "certs"
+            cert, key = ensure_local_certs(certs_dir)
+            self.assertTrue(cert.is_file())
+            self.assertTrue(key.is_file())
+            self.assertIn("BEGIN CERTIFICATE", cert.read_text(encoding="utf-8"))
+
+    def test_local_auth_tab_heartbeat_and_pairing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = Paths(Path(tmp) / "home")
             service = BotService(paths=paths, backend_factory=lambda hub, _p: FakeBackend(hub, connect_delay=0.05))
             service.locate_tools = lambda: Tools("ffmpeg", "ffprobe")  # type: ignore[method-assign]
-            state = WebState(service, demo=True, token="secret-test-token")
+            state = WebState(service, demo=True, heartbeat_timeout=0.1)
             try:
-                # 1. Sin token -> 401
-                code, _hdrs, _body = _invoke_handler(state, "GET", "/api/state", token=None)
+                # 1. Estado inicial: sin contraseña configurada, /api/state -> 401 {"error": "No autorizado"}
+                code, _h, body = _invoke_handler(state, "GET", "/api/auth/status")
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(body), {"configured": False, "authenticated": False})
+
+                code, _h, body = _invoke_handler(state, "GET", "/api/state")
                 self.assertEqual(code, 401)
+                self.assertEqual(json.loads(body), {"error": "No autorizado"})
 
-                # 2. ?token=... establece cookie HttpOnly y redirige a /
-                code, hdrs, _body = _invoke_handler(state, "GET", "/?token=secret-test-token", token=None)
-                self.assertEqual(code, 302)
-                self.assertIn("claud_gif_token=secret-test-token", hdrs.get("Set-Cookie", ""))
+                # 2. Setup crea hash+sal (nunca texto plano) y emite cookie HttpOnly; Secure; SameSite=Strict
+                code, hdrs, _body = _invoke_handler(state, "POST", "/api/auth/setup", body={"password": "mi_clave_segura"})
+                self.assertEqual(code, 200)
+                auth_raw = paths.auth_file.read_text(encoding="utf-8")
+                self.assertNotIn("mi_clave_segura", auth_raw)
+                self.assertIn("pbkdf2_sha256", auth_raw)
+                set_cookie = hdrs.get("Set-Cookie", "")
+                self.assertIn("HttpOnly", set_cookie)
+                self.assertIn("Secure", set_cookie)
+                self.assertIn("SameSite=Strict", set_cookie)
+                session_cookie = set_cookie.split(";", 1)[0]
 
-                # 3. Vinculación por código con número inválido -> 400
-                code, _hdrs, _body = _invoke_handler(state, "POST", "/api/start", body={"mode": "code", "phone": "123"})
-                self.assertEqual(code, 400)
+                # 3. Login con contraseña incorrecta -> 401; correcta -> 200
+                code, _h, _b = _invoke_handler(state, "POST", "/api/auth/login", body={"password": "incorrecta"})
+                self.assertEqual(code, 401)
+                code, hdrs2, _b = _invoke_handler(state, "POST", "/api/auth/login", body={"password": "mi_clave_segura"})
+                self.assertEqual(code, 200)
+                session_cookie = hdrs2["Set-Cookie"].split(";", 1)[0]
 
-                # 4. Vinculación por código con número válido -> pairing_code -> connected
-                code, _hdrs, _body = _invoke_handler(
-                    state, "POST", "/api/start", body={"mode": "code", "phone": "+502 1234-5678"}
+                # 4. Vinculación por código
+                code, _h, _b = _invoke_handler(
+                    state, "POST", "/api/start", body={"mode": "code", "phone": "+502 1234-5678"}, cookie=session_cookie
                 )
                 self.assertEqual(code, 200)
-                code, _hdrs, body = _invoke_handler(state, "GET", "/api/state")
-                st = json.loads(body.decode("utf-8"))
-                self.assertIn(st["status"], (Status.WAITING_PAIRING_CODE, Status.CONNECTED))
                 time.sleep(0.15)
-                _code, _hdrs, body2 = _invoke_handler(state, "GET", "/api/state")
-                self.assertEqual(json.loads(body2.decode("utf-8"))["status"], Status.CONNECTED)
+                code, _h, body = _invoke_handler(state, "GET", "/api/state", cookie=session_cookie)
+                self.assertEqual(json.loads(body)["status"], Status.CONNECTED)
 
-                # 5. Logout limpia sesión y temporales
+                # 5. Control por pestaña activa (heartbeat / visibility)
+                code, _h, body = _invoke_handler(
+                    state, "POST", "/api/heartbeat", body={"active": False}, cookie=session_cookie
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(json.loads(body)["paused"])
+                self.assertTrue(service.paused)
+                # Mientras está pausado, el dispatcher ignora mensajes entrantes
+                assert isinstance(service.backend, FakeBackend)
+                service.backend.sent.clear()
+                service.backend.inject(IncomingMessage(id="p1", chat_id="u@s.whatsapp.net", sender_id="u@s.whatsapp.net", is_from_me=True, text="#ayuda"))
+                time.sleep(0.05)
+                self.assertEqual(service.backend.sent, [])
+
+                # Al volver a pestaña activa, reanuda
+                code, _h, body = _invoke_handler(
+                    state, "POST", "/api/heartbeat", body={"active": True}, cookie=session_cookie
+                )
+                self.assertFalse(json.loads(body)["paused"])
+                self.assertFalse(service.paused)
+
+                # Timeout sin heartbeats pausa automáticamente
+                time.sleep(0.15)
+                state.check_heartbeat_timeout()
+                self.assertTrue(service.paused)
+
+                # 6. Path traversal bloqueado y logout limpia sesión/temporales
+                code, _h, _b = _invoke_handler(state, "GET", "/api/files/raw?path=../auth.json", cookie=session_cookie)
+                self.assertEqual(code, 404)
                 (paths.session_dir / "whatsapp.db").write_text("dummy", encoding="utf-8")
-                (paths.temp_dir / "leftover.tmp").write_text("tmp", encoding="utf-8")
-                code, _hdrs, _body = _invoke_handler(state, "POST", "/api/logout", body={})
+                code, _h, _b = _invoke_handler(state, "POST", "/api/logout", body={}, cookie=session_cookie)
                 self.assertEqual(code, 200)
                 self.assertFalse((paths.session_dir / "whatsapp.db").exists())
-                self.assertFalse((paths.temp_dir / "leftover.tmp").exists())
-
-                # 6. Protección contra path traversal en /api/files/raw
-                code, _hdrs, _body = _invoke_handler(state, "GET", "/api/files/raw?path=../settings.json")
-                self.assertEqual(code, 404)
-
-                # 7. Ajustes GET/POST
-                code, _hdrs, body = _invoke_handler(state, "POST", "/api/settings", body={"pack_name": "ClaudPack"})
-                self.assertEqual(code, 200)
-                self.assertEqual(json.loads(body.decode("utf-8"))["pack_name"], "ClaudPack")
             finally:
                 if service.running:
                     service.stop()

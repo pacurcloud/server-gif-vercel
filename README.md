@@ -2,6 +2,21 @@
 
 Versión orientada a **GitHub Codespaces** y ejecución remota segura del bot de stickers de WhatsApp (`#m-ga`, `#s`, `#s+a`, `#tomp4`, `#toimg`, `#s-name`, `#recortar` y comandos de dueño), con **panel web local** para vincular la cuenta mediante **código QR** o **código de vinculación por número de teléfono**, además de modo consola (`--headless`).
 
+## Ejecución 100% local con HTTPS (recomendado)
+
+1. Instala las dependencias:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Inicia el servidor web local sobre HTTPS (`https://127.0.0.1:8443/`):
+   ```bash
+   python main.py
+   ```
+   (O con `--demo` para probar sin WhatsApp real.)
+3. **Certificado local**: al arrancar por primera vez, se genera automáticamente un certificado autofirmado para `localhost` / `127.0.0.1` en la carpeta local `certs/` (ignorada por Git). Acepta el aviso del navegador la primera vez.
+4. **Contraseña maestra local**: no necesitas variables de entorno. En el primer acceso, el panel te pedirá crear una contraseña maestra; solo se guarda su hash PBKDF2-HMAC-SHA256 + sal aleatoria en `auth.json` (ignorado por Git) y la sesión usa cookie `HttpOnly; Secure; SameSite=Strict`.
+5. **Control por pestaña activa**: mientras la pestaña esté visible (`document.visibilityState === "visible"`), envía un *heartbeat* cada 2 s. Si cambias de pestaña, minimizas o cierras la ventana (tras ~6 s sin heartbeat), el bot pausa automáticamente la escucha/procesamiento y lo reanuda al volver.
+
 ## Abrir y ejecutar en GitHub Codespaces
 
 1. Sube o abre la carpeta `claud-gif` en un repositorio de GitHub y crea un Codespace (**Code → Codespaces → Create codespace**).

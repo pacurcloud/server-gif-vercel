@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>claud-gif — Panel de Control</title>
+  <title>claud-gif — Panel Local Seguro</title>
   <style>
     :root {
       --bg: #0f172a; --card: #1e293b; --border: #334155;
@@ -12,11 +12,14 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-    header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--card); }
+    .auth-wrap { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; }
+    .auth-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px; width: 100%; max-width: 380px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--card); }
     .badge { padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: 13px; background: #475569; color: #fff; }
     .badge.connected { background: var(--ok); color: #052e16; }
     .badge.waiting_qr, .badge.waiting_pairing_code { background: var(--accent); color: #082f49; }
     .badge.starting { background: var(--warn); color: #422006; }
+    .badge.paused { background: #f97316; color: #431407; }
     .badge.error { background: var(--err); }
     .spacer { flex: 1; }
     button { background: var(--accent); color: #082f49; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
@@ -25,21 +28,23 @@
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     nav { display: flex; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
     nav button.active { background: var(--accent); color: #082f49; }
-    main { padding: 20px; max-width: 1120px; margin: 0 auto; }
+    main { padding: 20px; max-width: 1140px; margin: 0 auto; }
     .grid { display: grid; grid-template-columns: 360px 1fr; gap: 16px; }
     @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
     .hidden { display: none !important; }
     .mode-switch { display: flex; gap: 8px; margin-bottom: 12px; }
     .mode-switch button { flex: 1; }
-    input[type="text"], input[type="number"] {
-      width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    input[type="text"], input[type="number"], input[type="password"] {
+      width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--bg); color: var(--text); margin-top: 4px;
     }
-    .qr-box { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 260px; background: #0b1220; border: 1px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center; }
-    .qr-box img { max-width: 230px; background: #fff; padding: 8px; border-radius: 8px; }
+    .qr-box { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 250px; background: #0b1220; border: 1px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center; }
+    .qr-box img { max-width: 220px; background: #fff; padding: 8px; border-radius: 8px; }
     .pairing-code { font-size: 32px; letter-spacing: 4px; font-weight: 800; color: var(--accent); padding: 16px 20px; border: 2px solid var(--accent); border-radius: 10px; background: #082f49; }
-    pre.logs { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 12px; height: 380px; overflow: auto; font-size: 12px; line-height: 1.45; margin: 0; white-space: pre-wrap; }
+    pre.logs { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 12px; height: 260px; overflow: auto; font-size: 12px; line-height: 1.45; margin: 0; white-space: pre-wrap; }
+    .activity-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow: auto; margin-bottom: 12px; }
+    .activity-item { display: flex; justify-content: space-between; font-size: 12px; padding: 6px 10px; background: #0f172a; border: 1px solid var(--border); border-radius: 6px; }
     .files-grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
     @media (max-width: 860px) { .files-grid { grid-template-columns: 1fr; } }
     .file-list { max-height: 440px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
@@ -53,96 +58,225 @@
   </style>
 </head>
 <body>
-  <header>
-    <strong>claud-gif</strong>
-    <span id="statusBadge" class="badge">Desconectado</span>
-    <span id="demoTag" class="badge hidden" style="background:#eab308;color:#422006;">DEMO</span>
-    <span id="serverlessTag" class="badge hidden" style="background:#38bdf8;color:#082f49;">VERCEL</span>
-    <div class="spacer"></div>
-    <button id="startBtn" onclick="startBot()">Iniciar</button>
-    <button id="stopBtn" class="secondary" onclick="stopBot()" disabled>Detener</button>
-    <button id="logoutBtn" class="danger" onclick="logoutBot()">Cerrar sesión</button>
-  </header>
+  <!-- Pantalla de configuración inicial o inicio de sesión -->
+  <section id="authView" class="auth-wrap">
+    <form class="auth-card" onsubmit="submitAuth(event)">
+      <h2 id="authTitle" style="margin-top:0">claud-gif</h2>
+      <p id="authDesc" class="muted"></p>
+      <input id="authPassword" type="password" placeholder="Contraseña maestra (mín. 4 caracteres)" required autofocus>
+      <div id="authConfirmWrap" class="hidden">
+        <input id="authConfirm" type="password" placeholder="Confirma la contraseña maestra">
+      </div>
+      <p id="authError" class="muted" style="color:var(--err)"></p>
+      <button type="submit" style="width:100%;margin-top:8px" id="authSubmitBtn">Continuar</button>
+    </form>
+  </section>
 
-  <nav>
-    <button class="active" data-tab="conn" onclick="showTab('conn', this)">Conexión y Logs</button>
-    <button class="secondary" data-tab="files" onclick="showTab('files', this); loadFiles()">Archivos</button>
-    <button class="secondary" data-tab="settings" onclick="showTab('settings', this); loadSettings()">Ajustes</button>
-  </nav>
+  <!-- Panel principal autenticado -->
+  <div id="appView" class="hidden">
+    <header>
+      <strong>claud-gif</strong>
+      <span id="statusBadge" class="badge">Desconectado</span>
+      <span id="pausedBadge" class="badge paused hidden">Pausado (pestaña inactiva)</span>
+      <span id="queueBadge" class="badge" style="background:#334155">Cola: 0 activos / 0 en espera</span>
+      <span id="demoTag" class="badge hidden" style="background:#eab308;color:#422006;">DEMO</span>
+      <div class="spacer"></div>
+      <button id="startBtn" onclick="startBot()">Iniciar</button>
+      <button id="stopBtn" class="secondary" onclick="stopBot()" disabled>Detener</button>
+      <button id="logoutBtn" class="danger" onclick="logoutBot()">Desvincular WhatsApp</button>
+      <button class="secondary" onclick="logoutPanel()">Bloquear panel</button>
+    </header>
 
-  <main>
-    <section id="tab-conn" class="grid">
-      <div class="card">
-        <h3 style="margin-top:0">Vincular WhatsApp</h3>
-        <div class="mode-switch">
-          <button id="modeQrBtn" onclick="setLinkMode('qr')">Código QR</button>
-          <button id="modeCodeBtn" class="secondary" onclick="setLinkMode('code')">Código por número</button>
-        </div>
-        <div id="phoneRow" class="hidden" style="margin-bottom:12px">
-          <label class="muted">Número con código de país (sin + ni espacios):</label>
-          <input id="phoneInput" type="text" placeholder="Ej: 50212345678">
-        </div>
-        <div id="linkBox" class="qr-box">
-          <span class="muted">Elige QR o Código y pulsa Iniciar.</span>
-        </div>
-      </div>
+    <nav>
+      <button class="active" data-tab="conn" onclick="showTab('conn', this)">Conexión y Actividad</button>
+      <button class="secondary" data-tab="files" onclick="showTab('files', this); loadFiles()">Archivos</button>
+      <button class="secondary" data-tab="settings" onclick="showTab('settings', this); loadSettings()">Ajustes</button>
+    </nav>
 
-      <div class="card">
-        <div style="display:flex;align-items:center;margin-bottom:8px;">
-          <h3 style="margin:0">Registro en tiempo real</h3>
-          <div class="spacer"></div>
-          <button class="secondary" onclick="document.getElementById('logs').textContent=''">Limpiar</button>
+    <main>
+      <section id="tab-conn" class="grid">
+        <div class="card">
+          <h3 style="margin-top:0">Vincular WhatsApp</h3>
+          <div class="mode-switch">
+            <button id="modeQrBtn" onclick="setLinkMode('qr')">Código QR</button>
+            <button id="modeCodeBtn" class="secondary" onclick="setLinkMode('code')">Código por número</button>
+          </div>
+          <div id="phoneRow" class="hidden" style="margin-bottom:12px">
+            <label class="muted">Número con código de país (sin + ni espacios):</label>
+            <input id="phoneInput" type="text" placeholder="Ej: 50212345678">
+          </div>
+          <div id="linkBox" class="qr-box">
+            <span class="muted">Elige QR o Código y pulsa Iniciar.</span>
+          </div>
         </div>
-        <pre id="logs" class="logs"></pre>
-      </div>
-    </section>
 
-    <section id="tab-files" class="files-grid hidden">
-      <div class="card">
-        <div style="display:flex;align-items:center;margin-bottom:10px;">
-          <h3 style="margin:0">Archivos generados</h3>
-          <div class="spacer"></div>
-          <button class="secondary" onclick="loadFiles()">Actualizar</button>
+        <div class="card">
+          <h3 style="margin-top:0;margin-bottom:8px">Comandos y cola FFmpeg</h3>
+          <div id="activities" class="activity-list">
+            <span class="muted">Sin actividad reciente.</span>
+          </div>
+          <div style="display:flex;align-items:center;margin-bottom:8px;">
+            <h3 style="margin:0">Registro en tiempo real</h3>
+            <div class="spacer"></div>
+            <button class="secondary" onclick="document.getElementById('logs').textContent=''">Limpiar</button>
+          </div>
+          <pre id="logs" class="logs"></pre>
         </div>
-        <div id="fileList" class="file-list"></div>
-      </div>
-      <div class="card">
-        <div id="previewBox" class="preview-box">
-          <span class="muted">Selecciona un archivo para previsualizarlo.</span>
-        </div>
-      </div>
-    </section>
+      </section>
 
-    <section id="tab-settings" class="card hidden">
-      <h3 style="margin-top:0">Ajustes del bot</h3>
-      <div class="form-grid">
-        <label class="check"><input type="checkbox" id="s_allow_others"> Permitir a otros contactos (#publico)</label>
-        <label class="check"><input type="checkbox" id="s_groups_enabled"> Responder en grupos (#grupos)</label>
-        <label class="check"><input type="checkbox" id="s_private_enabled"> Responder en privado (#privado)</label>
-        <label class="check"><input type="checkbox" id="s_rate_limit_full"> Límites de uso (#limite)</label>
-        <label class="check"><input type="checkbox" id="s_long_for_all"> Duración larga para todos</label>
-        <label class="check"><input type="checkbox" id="s_sound_sticker_native"> #s+a nativo (experimental)</label>
-        <label class="check"><input type="checkbox" id="s_mga_voice"> #m-ga audio como nota de voz</label>
-        <label class="check"><input type="checkbox" id="s_mga_gif"> #m-ga guardar .gif real</label>
-      </div>
-      <div class="form-grid" style="margin-top:14px">
-        <label class="muted">Nombre del paquete:<input type="text" id="s_pack_name"></label>
-        <label class="muted">Duración máx. dueño (s):<input type="number" id="s_owner_sec" min="5" max="30"></label>
-        <label class="muted">#m-ga máx. segundos:<input type="number" id="s_mga_sec" min="2" max="120"></label>
-        <label class="muted">#m-ga ancho (px):<input type="number" id="s_mga_w" min="120" max="1280"></label>
-        <label class="muted">Dueños extra (comas):<input type="text" id="s_owners"></label>
-        <label class="muted">Retención salida (días):<input type="number" id="s_ret" min="0" max="3650"></label>
-      </div>
-      <div style="margin-top:14px;display:flex;gap:10px;align-items:center;">
-        <button onclick="saveSettings()">Guardar ajustes</button>
-        <span id="settingsMsg" class="muted"></span>
-      </div>
-    </section>
-  </main>
+      <section id="tab-files" class="files-grid hidden">
+        <div class="card">
+          <div style="display:flex;align-items:center;margin-bottom:10px;">
+            <h3 style="margin:0">Archivos generados</h3>
+            <div class="spacer"></div>
+            <button class="secondary" onclick="loadFiles()">Actualizar</button>
+          </div>
+          <div id="fileList" class="file-list"></div>
+        </div>
+        <div class="card">
+          <div id="previewBox" class="preview-box">
+            <span class="muted">Selecciona un archivo para previsualizarlo.</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-settings" class="card hidden">
+        <h3 style="margin-top:0">Ajustes del bot</h3>
+        <div class="form-grid">
+          <label class="check"><input type="checkbox" id="s_allow_others"> Permitir a otros contactos (#publico)</label>
+          <label class="check"><input type="checkbox" id="s_groups_enabled"> Responder en grupos (#grupos)</label>
+          <label class="check"><input type="checkbox" id="s_private_enabled"> Responder en privado (#privado)</label>
+          <label class="check"><input type="checkbox" id="s_rate_limit_full"> Límites de uso (#limite)</label>
+          <label class="check"><input type="checkbox" id="s_long_for_all"> Duración larga para todos</label>
+          <label class="check"><input type="checkbox" id="s_sound_sticker_native"> #s+a nativo (experimental)</label>
+          <label class="check"><input type="checkbox" id="s_mga_voice"> #m-ga audio como nota de voz</label>
+          <label class="check"><input type="checkbox" id="s_mga_gif"> #m-ga guardar .gif real</label>
+        </div>
+        <div class="form-grid" style="margin-top:14px">
+          <label class="muted">Nombre del paquete:<input type="text" id="s_pack_name"></label>
+          <label class="muted">Duración máx. dueño (s):<input type="number" id="s_owner_sec" min="5" max="30"></label>
+          <label class="muted">#m-ga máx. segundos:<input type="number" id="s_mga_sec" min="2" max="120"></label>
+          <label class="muted">#m-ga ancho (px):<input type="number" id="s_mga_w" min="120" max="1280"></label>
+          <label class="muted">Dueños extra (comas):<input type="text" id="s_owners"></label>
+          <label class="muted">Retención salida (días):<input type="number" id="s_ret" min="0" max="3650"></label>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:10px;align-items:center;">
+          <button onclick="saveSettings()">Guardar ajustes</button>
+          <span id="settingsMsg" class="muted"></span>
+        </div>
+      </section>
+    </main>
+  </div>
 
   <script>
+    let authConfigured = false;
     let linkMode = 'qr';
     let selectedFile = null;
+    let hbTimer = null;
+    let sse = null;
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && url !== '/api/auth/login') {
+        showAuth();
+      }
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function checkAuth() {
+      const st = await api('/api/auth/status');
+      authConfigured = !!st.configured;
+      if (st.authenticated) {
+        await showApp();
+      } else {
+        showAuth();
+      }
+    }
+
+    function showAuth() {
+      if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
+      if (sse) { sse.close(); sse = null; }
+      document.getElementById('appView').classList.add('hidden');
+      document.getElementById('authView').classList.remove('hidden');
+      document.getElementById('authError').textContent = '';
+      document.getElementById('authPassword').value = '';
+      document.getElementById('authConfirm').value = '';
+      if (!authConfigured) {
+        document.getElementById('authTitle').textContent = 'Configuración inicial';
+        document.getElementById('authDesc').textContent = 'Crea una contraseña maestra local (se guarda solo su hash + sal aleatoria).';
+        document.getElementById('authConfirmWrap').classList.remove('hidden');
+        document.getElementById('authSubmitBtn').textContent = 'Guardar y entrar';
+      } else {
+        document.getElementById('authTitle').textContent = 'claud-gif — Acceso';
+        document.getElementById('authDesc').textContent = 'Ingresa tu contraseña maestra para desbloquear el panel.';
+        document.getElementById('authConfirmWrap').classList.add('hidden');
+        document.getElementById('authSubmitBtn').textContent = 'Iniciar sesión';
+      }
+    }
+
+    async function submitAuth(ev) {
+      ev.preventDefault();
+      const password = document.getElementById('authPassword').value;
+      const errEl = document.getElementById('authError');
+      errEl.textContent = '';
+      if (!authConfigured) {
+        const confirmPw = document.getElementById('authConfirm').value;
+        if (password !== confirmPw) {
+          errEl.textContent = 'Las contraseñas no coinciden.';
+          return;
+        }
+      }
+      try {
+        await api(authConfigured ? '/api/auth/login' : '/api/auth/setup', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({password}),
+        });
+        authConfigured = true;
+        await showApp();
+      } catch (e) {
+        errEl.textContent = e.message;
+      }
+    }
+
+    async function logoutPanel() {
+      await api('/api/auth/logout', {method: 'POST'});
+      showAuth();
+    }
+
+    function sendHeartbeat(active) {
+      fetch('/api/heartbeat', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({active}),
+        keepalive: true,
+      }).catch(() => {});
+    }
+
+    function startHeartbeat() {
+      if (hbTimer) clearInterval(hbTimer);
+      sendHeartbeat(document.visibilityState === 'visible');
+      hbTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') sendHeartbeat(true);
+      }, 2000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.getElementById('appView').classList.contains('hidden')) {
+        sendHeartbeat(document.visibilityState === 'visible');
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (!document.getElementById('appView').classList.contains('hidden')) {
+        navigator.sendBeacon('/api/heartbeat', JSON.stringify({active: false}));
+      }
+    });
 
     function setLinkMode(mode) {
       linkMode = mode;
@@ -164,10 +298,26 @@
       const badge = document.getElementById('statusBadge');
       badge.textContent = st.status_label || st.status;
       badge.className = 'badge ' + (st.status || '');
+      document.getElementById('pausedBadge').classList.toggle('hidden', !st.paused);
       document.getElementById('demoTag').classList.toggle('hidden', !st.demo);
-      document.getElementById('serverlessTag').classList.toggle('hidden', !st.serverless);
       document.getElementById('startBtn').disabled = st.running;
       document.getElementById('stopBtn').disabled = !st.running;
+
+      if (st.queue) {
+        document.getElementById('queueBadge').textContent =
+          `Cola: ${st.queue.active || 0} activos / ${st.queue.waiting || 0} en espera`;
+      }
+      if (Array.isArray(st.activities)) {
+        const actEl = document.getElementById('activities');
+        if (!st.activities.length) {
+          actEl.innerHTML = '<span class="muted">Sin actividad reciente.</span>';
+        } else {
+          actEl.innerHTML = st.activities.map(a =>
+            `<div class="activity-item"><span><strong>${escapeHtml(a.command)}</strong> (${escapeHtml(a.where)})</span>`
+            + `<span class="muted">${escapeHtml(a.state)} • ${escapeHtml(a.time)}</span></div>`
+          ).join('');
+        }
+      }
 
       const box = document.getElementById('linkBox');
       if (st.status === 'connected') {
@@ -192,17 +342,6 @@
         pre.textContent = st.logs.join('\n');
         pre.scrollTop = pre.scrollHeight;
       }
-    }
-
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
-
-    async function api(url, opts = {}) {
-      const res = await fetch(url, opts);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-      return data;
     }
 
     async function startBot() {
@@ -314,9 +453,13 @@
       document.getElementById('settingsMsg').textContent = 'Ajustes guardados.';
     }
 
-    async function init() {
+    async function showApp() {
+      document.getElementById('authView').classList.add('hidden');
+      document.getElementById('appView').classList.remove('hidden');
+      startHeartbeat();
       const st = await api('/api/state');
       renderState(st);
+      if (sse) sse.close();
       if (st.serverless) {
         setInterval(async () => {
           try {
@@ -326,8 +469,8 @@
         }, 2500);
         return;
       }
-      const es = new EventSource('/api/events');
-      es.onmessage = (ev) => {
+      sse = new EventSource('/api/events');
+      sse.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'state') renderState(msg.data);
         if (msg.type === 'log') {
@@ -340,7 +483,8 @@
         }
       };
     }
-    init();
+
+    checkAuth();
   </script>
 </body>
 </html>

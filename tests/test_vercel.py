@@ -62,7 +62,7 @@ class TestVercelServerless(unittest.TestCase):
             )
             self.assertEqual(code, 302)
             cookie = hdrs.get("Set-Cookie", "")
-            self.assertIn("claud_gif_token=vercel-secret", cookie)
+            self.assertIn("claud_gif_session=vercel-secret", cookie)
             self.assertIn("HttpOnly", cookie)
             self.assertIn("Secure", cookie)
 

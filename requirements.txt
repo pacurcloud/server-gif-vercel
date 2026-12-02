@@ -1,3 +1,4 @@
 neonize>=0.3,<1      # conexión a WhatsApp (QR o código de vinculación)
 segno>=1.6           # genera QR en SVG (web) y en terminal (--headless)
 Pillow>=10.0         # extracción de frames de stickers animados
+cryptography>=42.0   # generación de certificado HTTPS autofirmado local

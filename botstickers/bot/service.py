@@ -52,10 +52,20 @@ class BotService:
         self.backend: WhatsAppBackend | None = None
         self.dispatcher: Dispatcher | None = None
         self.tools: Tools | None = None
+        self._paused = False
 
     @property
     def running(self) -> bool:
         return self.backend is not None
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        if self.dispatcher is not None:
+            self.dispatcher.set_paused(self._paused)
 
     def locate_tools(self) -> Tools:
         self.tools = Tools.locate(self.store.get().ffmpeg_dir)
@@ -73,6 +83,7 @@ class BotService:
                 cleanup_old_files(self.paths.output_dir(settings), settings.output_retention_days * 86400)
             backend = self._factory(self.hub, self.paths)
             self.dispatcher = Dispatcher(backend, self.store, self.paths, tools, self.hub)
+            self.dispatcher.set_paused(self._paused)
             backend.set_message_handler(self.dispatcher.handle)
             self.backend = backend
             backend.start(pairing_number=pairing_number)

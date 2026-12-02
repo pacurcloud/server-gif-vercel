@@ -60,10 +60,18 @@ class Dispatcher:
         self._lock = threading.Lock()
         self._started_at = time.time()
         self._closed = False
+        self._paused = False
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
 
     def handle(self, msg: IncomingMessage) -> None:
         """Punto de entrada (lo llama el backend desde su propio hilo; no bloquea)."""
-        if not self._closed:
+        if not self._closed and not self._paused:
             self._pool.submit(self._safe, msg)
 
     def shutdown(self) -> None:
@@ -125,28 +133,46 @@ class Dispatcher:
             return
 
         log.info("[%s] %s: %s", where, msg.sender_name or "?", shown)
+        self._emit_activity(name, where, msg.sender_name or "?", "running")
+        final_state = "done"
         try:
             if cmd.queued:
                 self.gate.set_limit(settings.max_concurrent_jobs)
                 with self.gate.slot(priority=owner, on_wait=lambda n: self._queue_notice(ctx, n)):
+                    self._emit_activity(name, where, msg.sender_name or "?", "ffmpeg")
                     cmd.handler(ctx)
             else:
                 cmd.handler(ctx)
         except QueueFull:
+            final_state = "queue_full"
             ctx.react("🕐")
         except UserError as exc:
+            final_state = "error"
             ctx.react("❌")
             ctx.reply(exc.user_message)
         except BotError as exc:
+            final_state = "error"
             log.error("Error en %s: %s", cmd.names[0], exc)
             ctx.react("❌")
             ctx.reply(exc.user_message)
         except Exception:
+            final_state = "error"
             log.exception("Fallo no controlado en %s", cmd.names[0])
             ctx.react("❌")
             ctx.reply("Error al procesar el comando.")
         finally:
+            self._emit_activity(name, where, msg.sender_name or "?", final_state)
             ctx.cleanup()
+
+    def _emit_activity(self, command: str, where: str, sender: str, state: str) -> None:
+        self.hub.emit("activity", {
+            "command": command,
+            "where": where,
+            "sender": sender,
+            "state": state,
+            "active": self.gate.active,
+            "waiting": self.gate.waiting,
+        })
 
     def _wait_for_limit(self, user_key, msg, cmd, owner, settings):
         for _ in range(COOLDOWN_RETRIES):

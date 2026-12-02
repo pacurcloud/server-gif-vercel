@@ -96,7 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pairing-number", default="", help="Número con código de país para vincular con código (modo --headless).")
     parser.add_argument("--demo", action="store_true", help="Usa FakeBackend simulado (sin WhatsApp).")
     parser.add_argument("--host", default="127.0.0.1", help="Host del panel web (por defecto: 127.0.0.1).")
-    parser.add_argument("--port", type=int, default=8080, help="Puerto del panel web (por defecto: 8080).")
+    parser.add_argument("--port", type=int, default=8443, help="Puerto del panel web HTTPS (por defecto: 8443).")
+    parser.add_argument("--no-https", action="store_true", help="Desactiva HTTPS local (solo recomendado detrás de proxy).")
     parser.add_argument(
         "--log-level",
         default="INFO",
@@ -131,9 +132,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from botstickers.web import run_web
 
-    token = os.environ.get("CLAUD_GIF_TOKEN", "")
-    logging.getLogger("botstickers.cli").info("Iniciando panel web en %s:%d (demo=%s)", args.host, args.port, args.demo)
-    return run_web(service, host=args.host, port=args.port, demo=args.demo, token=token)
+    use_https = not args.no_https
+    logging.getLogger("botstickers.cli").info(
+        "Iniciando panel web %s en %s:%d (demo=%s)",
+        "HTTPS" if use_https else "HTTP",
+        args.host,
+        args.port,
+        args.demo,
+    )
+    return run_web(service, host=args.host, port=args.port, demo=args.demo, use_https=use_https)
 
 
 if __name__ == "__main__":
